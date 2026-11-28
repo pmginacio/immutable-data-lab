@@ -1,15 +1,15 @@
 import os
 import sqlite3
 from collections import Counter, defaultdict
-from collections.abc import Callable, Collection, ItemsView, Iterable, Iterator, Mapping, Sequence, ValuesView
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, make_dataclass, replace
+from dataclasses import dataclass, make_dataclass
 from types import TracebackType
-from typing import Any, Self, cast, overload
+from typing import Any, Self, overload
 
-from inlay.conditions import Expr, group_by_value, group_column, group_condition, own_value, record_values
+from inlay.conditions import Expr, group_by_value, own_value
 from inlay.entity import may_be_none, projection_of, restored
-from inlay.functions import Aggregate, aggregate_of
+from inlay.functions import LEN, MAX, MIN, SUM, Aggregate
 from inlay.meta import EntityMeta, FieldMeta, meta, reachable, table_name
 from inlay.meta import metas as entity_metas
 from inlay.nodes import (
@@ -20,7 +20,6 @@ from inlay.nodes import (
     Condition,
     Filter,
     GroupBy,
-    GroupValue,
     Project,
     Node,
     RefValue,
@@ -32,11 +31,8 @@ from inlay.nodes import (
     check_condition,
     classes_read,
     describe,
-    group,
-    group_value,
     record_meta,
     result_type,
-    root_group,
 )
 from inlay.sql import (
     BEGIN,
@@ -117,7 +113,7 @@ class Query[T]:
             db._open_iterations.subtract(classes)
 
     def __len__(self) -> int:
-        return self._aggregate(aggregate_of(len))
+        return self._aggregate(LEN)
 
     def __contains__(self, record: object) -> bool:
         if type(record) is not self._meta.cls:
@@ -191,58 +187,21 @@ class Query[T]:
     @overload
     def sum(self, value: Expr[float]) -> float: ...
     def sum(self, value: Any) -> Any:
-        aggregate = aggregate_of(sum)
-        return self._aggregate(aggregate, self._aggregated(aggregate, value))
+        return self._aggregate(SUM, self._aggregated(SUM, value))
 
     @overload
     def min[V](self, value: Expr[V]) -> V | None: ...
     @overload
     def min[V, D](self, value: Expr[V], default: D) -> V | D: ...
     def min(self, value: Any, default: Any = None) -> Any:
-        return self._extreme(min, value, default)
+        return self._extreme(MIN, value, default)
 
     @overload
     def max[V](self, value: Expr[V]) -> V | None: ...
     @overload
     def max[V, D](self, value: Expr[V], default: D) -> V | D: ...
     def max(self, value: Any, default: Any = None) -> Any:
-        return self._extreme(max, value, default)
-
-    # A `Ref` field is typed as its class on the class, so it can lead to that class's fields; its groups hold keys.
-    @overload
-    def aggregate_by[R](self, key: type, func: Callable[..., R], value: Any = None) -> "Grouped[str, R]": ...
-    @overload
-    def aggregate_by[K, R](self, key: Expr[K], func: Callable[..., R], value: Any = None) -> "Grouped[K, R]": ...
-    # A tuple of values gives tuples of their types; typing cannot say that for any length, so two and three are spelled out.
-    @overload
-    def aggregate_by[K1, K2, R](
-        self,
-        key: tuple[Expr[K1], Expr[K2]],
-        func: Callable[..., R],
-        value: Any = None,
-    ) -> "Grouped[tuple[K1, K2], R]": ...
-    @overload
-    def aggregate_by[K1, K2, K3, R](
-        self,
-        key: tuple[Expr[K1], Expr[K2], Expr[K3]],
-        func: Callable[..., R],
-        value: Any = None,
-    ) -> "Grouped[tuple[K1, K2, K3], R]": ...
-    @overload
-    def aggregate_by[R](self, key: tuple[Any, ...], func: Callable[..., R], value: Any = None) -> "Grouped[tuple[Any, ...], R]": ...
-    def aggregate_by(self, key: Any, func: Callable[..., Any], value: Any = None) -> "Grouped[Any, Any]":
-        """`func` of `value` over the records with each value of `key`, in key order; keys with no records are left out.
-
-        `key` is a value or a tuple of values, as in `sorted`.
-        `func` is `len`, which takes no `value`, `sum`, `min`, `max`, or an `Aggregate` such as `avg`.
-        """
-        aggregate = aggregate_of(func)
-        if aggregate.arg is not None and value is None:
-            raise TypeError(f"{aggregate.name} needs a value")
-        many = isinstance(key, tuple)
-        keys = tuple(own_value(self._meta.cls, k) for k in (key if many else (key,)))
-        own = None if value is None else self._aggregated(aggregate, value)
-        return Grouped(group(self._node, aggregate, own, keys), many, self._db)
+        return self._extreme(MAX, value, default)
 
     def _aggregated(self, aggregate: Aggregate[Any], value: object) -> Value:
         """`value` as a value of the records of this query that `aggregate` can take."""
@@ -253,8 +212,7 @@ class Query[T]:
             raise TypeError(f"{aggregate.name} cannot take {describe(own)}, a {t.__name__}")
         return own
 
-    def _extreme(self, func: Callable[..., Any], value: Any, default: object) -> Any:
-        aggregate = aggregate_of(func)
+    def _extreme(self, aggregate: Aggregate[Any], value: Any, default: object) -> Any:
         own = self._aggregated(aggregate, value)
         result = self._aggregate(aggregate, own)
         return default if result is None else from_sql(result, result_type(own))
@@ -331,94 +289,6 @@ def _bound(db: Db | None) -> Db:
     return db
 
 
-@dataclass(frozen=True, eq=False, repr=False)
-class Grouped[K, V](Mapping[K, V]):
-    """What `aggregate_by` gives: a value for each key, in key order, as a query of groups.
-
-    `filter`, `sorted` and slicing give new groups, as they give new queries; their conditions and sort keys use
-    `value`, and the keys as they were grouped by, as in `totals.filter(totals.value > 100, Order.customer != "c1")`.
-    Bound to a db, it is also a read-only mapping from each key to its value, and every read runs its query again.
-
-    Given a field instead of a key, as in `totals[Order.customer]`, it gives the value of each record's own key
-    for use in queries, as in `db[Order].filter(Order.total == biggest[Order.customer])`;
-    the value is None for a key with no group.
-    """
-
-    _node: Node  # a `Group`, or a query that filters, sorts or slices one
-    _many: bool  # keys are tuples, as `aggregate_by` was given a tuple of values
-    _db: Db | None = None
-
-    @property
-    def value(self) -> Expr[V]:
-        """The value of each group, for conditions and sort keys."""
-        return Expr((), group_value(self._node))
-
-    @overload
-    def __getitem__(self, key: slice) -> "Grouped[K, V]": ...
-    @overload
-    def __getitem__(self, key: K) -> V: ...
-    # The value of each record's own group, None for a record with no group, as in `totals[Customer.id]`;
-    # a `Ref` field, as in `totals[Order.customer]`, is typed as its class on the class.
-    @overload
-    def __getitem__(self, key: type | Expr[Any] | tuple[Expr[Any], ...]) -> Expr[V | None]: ...
-    def __getitem__(self, key: Any) -> Any:
-        if isinstance(key, slice):
-            return replace(self, _node=Slice(self._node, *_slice_bounds(key)))
-        if (found := record_values(key if self._many and isinstance(key, tuple) else (key,))) is not None:
-            return self._looked_up(*found)
-        keys = key if self._many else (key,)
-        columns = record_meta(self._node).fields[:-1]
-        if not isinstance(keys, tuple) or len(keys) != len(columns):
-            raise KeyError(key)
-        row = next(self._rows(Filter(self._node, all_of(*map(Compare, columns, ("==",) * len(keys), keys)))), None)
-        if row is None:
-            raise KeyError(key)
-        return row[1]
-
-    def __iter__(self) -> Iterator[K]:
-        return iter(self._read())
-
-    def __len__(self) -> int:
-        sql, params = aggregate_sql(self._node, aggregate_of(len))
-        return _bound(self._db)._conn.execute(sql, params).fetchone()[0]
-
-    def items(self) -> ItemsView[K, V]:
-        return self._read().items()
-
-    def values(self) -> ValuesView[V]:
-        return self._read().values()
-
-    def filter(self, cond: Condition) -> "Grouped[K, V]":
-        cond = group_condition(root_group(self._node), as_condition(cond))
-        return replace(self, _node=Filter(self._node, cond))
-
-    def sorted(self, *, key: Any, reverse: bool = False) -> "Grouped[K, V]":
-        """`key` is `value`, a key as it was grouped by, or a tuple of them; ties keep key order."""
-        keys = key if isinstance(key, tuple) else (key,)
-        groups = root_group(self._node)
-        return replace(self, _node=Sort(self._node, tuple(group_column(groups, k) for k in keys), reverse))
-
-    def _looked_up(self, relations: tuple[FieldMeta, ...], at: tuple[Value, ...]) -> Any:
-        columns = record_meta(self._node).fields[:-1]
-        if len(at) != len(columns):
-            raise TypeError(f"the keys are {len(columns)} values, got {len(at)}")
-        for value, c in zip(at, columns):
-            if (t := result_type(value)) is not c.py_type:
-                raise TypeError(f"{describe(value)} is a {t.__name__}, but the keys are a {c.py_type.__name__}")
-        return Expr(relations, GroupValue(self._node, at))
-
-    def _rows(self, node: Node) -> Iterator[tuple[Any, Any]]:
-        """The key and value of each group of `node`, in its order; a key is a tuple when there are several."""
-        sql, params = select_sql(node)
-        columns = record_meta(node).fields
-        for row in _bound(self._db)._conn.execute(sql, params):
-            *keys, value = map(from_sql, row, (c.py_type for c in columns))
-            yield (tuple(keys) if self._many else keys[0]), value
-
-    def _read(self) -> dict[Any, Any]:
-        return dict(self._rows(self._node))
-
-
 @dataclass(frozen=True, eq=False)
 class RecordSet[T](Query[T]):
     """All the records of one class, in a db. Unlike other queries, it can also delete.
@@ -455,11 +325,11 @@ class Db:
     @overload
     def __getitem__[T](self, x: type[T]) -> RecordSet[T]: ...
     @overload
-    def __getitem__[T](self, x: Query[T]) -> Query[T]: ...
+    def __getitem__(self, x: Groups) -> Groups: ...
     @overload
-    def __getitem__[K, V](self, x: Grouped[K, V]) -> Grouped[K, V]: ...
+    def __getitem__[T](self, x: Query[T]) -> Query[T]: ...
     def __getitem__(self, x: Any) -> Any:
-        """The records of the class `x`, or the query or group `x` bound to this db.
+        """The records of the class `x`, or the query `x` bound to this db.
 
         Raises `KeyError` if a class read has no table, and `SchemaMismatch` if its table differs.
         """
@@ -470,10 +340,7 @@ class Db:
             case Query():
                 self._require_tables(*classes_read(x._node))
                 return (Groups if isinstance(x, Groups) else Query)(x._node, self)
-            case Grouped():
-                self._require_tables(*classes_read(x._node))
-                return replace(x, _db=self)
-        raise TypeError(f"db[...] takes a class, a query or a group, not {x!r}")
+        raise TypeError(f"db[...] takes a class or a query, not {x!r}")
 
     def __contains__(self, cls: type) -> bool:
         """Whether `cls` has a table, even one that differs from it."""

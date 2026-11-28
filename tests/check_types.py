@@ -10,7 +10,6 @@ from typing import Any, assert_type
 from inlay import (
     Field,
     Db,
-    Grouped,
     Query,
     RecordSet,
     Ref,
@@ -84,12 +83,6 @@ def _tables(db: Db) -> None:
     assert_type(view.min(Order.total), int | None)
     assert_type(view.max(Order.total, default=0), int)
     assert_type(o in view, bool)
-    assert_type(view.aggregate_by(Order.total, len), Grouped[int, int])
-    assert_type(view.aggregate_by(Order.total, sum, Order.total), Grouped[int, int])
-    assert_type(view.aggregate_by(Order.total, avg, Order.total), Grouped[int, float])
-    assert_type(view.aggregate_by((Order.id, Order.total), len), Grouped[tuple[str, int], int])
-    # pyright cannot pick one of the overloads of the built-in `max`.
-    assert_type(view.aggregate_by(Order.total, max, Order.total), Grouped[int, Any])
     for order in view:
         assert_type(order, Order)
     rows = db[Order].project(OrderRow).filter(OrderRow.city == "Lisbon")
@@ -99,11 +92,7 @@ def _tables(db: Db) -> None:
     big = query(Order).filter(Order.total > 100)
     assert_type(big, Query[Order])
     assert_type(db[big], Query[Order])
-    assert_type(db[big.aggregate_by(Order.total, len)], Grouped[int, int])
-    by_customer = big.aggregate_by(Order.customer, len)
-    assert_type(by_customer, Grouped[str, int])
-    assert_type(by_customer[Customer.id], Expr[int | None])
-    assert_type(by_customer[Order.customer], Expr[int | None])
+    assert_type(db[big.group_by(key=Order.total)], Groups)
 
 
 @projection(Order)

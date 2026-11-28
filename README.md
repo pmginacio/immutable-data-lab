@@ -340,20 +340,9 @@ totals.get("ana")                                # the row of one key, a tuple f
 Type checkers see the columns read by name as `Expr[Any]`, since names given as keyword arguments cannot be typed; a projection's fields are typed.
 `len`, `sum`, `min` and `max` on a query still give one number at once: `db[Order].sum(Order.total)`.
 
-`aggregate_by`, the older form, gives one value for each key as a mapping, `{"ana": 160, ...}`.
-It stays for one use until a replacement is designed: looked up with a field instead of a key, it gives each record the value of its own group, for use in queries:
-
-```python
-biggest = db[Order].aggregate_by(Order.customer, max, Order.total)
-biggest_orders = db[Order].filter(Order.total == biggest[Order.customer])  # each customer's biggest order
-
-totals = db[Order].aggregate_by(Order.customer, sum, Order.total)
-big_customers = db[Customer].filter(totals[Customer.id] > 1000)
-```
-
-It all runs in one query, and nothing is read into Python.
-A key with no group gives `None`, as an empty optional `Ref` does, so a customer with no orders is not among `big_customers`.
-Groups that are filtered or sliced leave out the keys they drop, so `top_five[Customer.id]` is `None` for the others.
+A condition cannot hold an aggregate: in a filter, it would not see the filters before it.
+To keep records by a value of others, read that value in a projection and filter on its field after `project`, as `db[Customer].project(CustomerRow).filter(CustomerRow.spent > 1000)` with the projection below.
+A record compared with its own group, such as each customer's biggest order, takes a `group_by` and a filter in Python.
 
 ### Queries without a db
 
@@ -371,7 +360,6 @@ dict(db[biggest].items())
 ```
 
 Reading a query that has no db, by looping over it, `len` or `in`, raises `TypeError`.
-Built into another query as a group value, a query adds its conditions only, and the db that runs is the outer one.
 
 ### Your own functions
 
@@ -446,20 +434,6 @@ With none, two, or a `Ref` to the class itself, the `Ref` is named first, as in 
 Over no records `count` and `sum` give 0, and the others None, so their fields are optional.
 An aggregate of an aggregate goes two references back, the inner one naming its `Ref`: `OrderLine.qty.sum(OrderLine.order).sum()`.
 An aggregate is a value only in a projection; to filter or sort by one, do it on the projection's field after `project`.
-
-A field can also be the value of a group, defined without a db as above, such as the biggest order of each order's customer:
-
-```python
-biggest = query(Order).aggregate_by(Order.customer, max, Order.total)
-
-@projection(Order)
-class OrderWithBiggest:
-    id: Field[str]
-    total: Field[int]
-    customers_biggest: Field[int | None] = biggest[Order.customer]
-```
-
-Its value is `None` for a key with no group, so the field is optional.
 
 A small shop app that uses all of this, with comments that point at each feature, is in [`examples/shop.py`](examples/shop.py).
 

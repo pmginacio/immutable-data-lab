@@ -63,12 +63,13 @@ def test_sorting_by_a_value_of_the_referenced_record(db):
 
 
 def test_grouping_and_aggregating_through_several_refs(db):
-    assert db[Line].aggregate_by(Line.order.customer.city, sum, Line.qty) == {"Lisbon": 3, "Porto": 4}
+    assert {r.city: r.qty for r in db[Line].group_by(key=Line.order.customer.city, qty=Line.qty.sum())} == {"Lisbon": 3, "Porto": 4}
     assert db[Order].max(Order.customer.name) == "Cid"
 
 
 def test_an_empty_ref_gives_none(db):
-    assert db[Customer].aggregate_by(Customer.referred_by.referred_by.name, len) == {None: 2, "Ana": 1}
+    rows = db[Customer].group_by(key=Customer.referred_by.referred_by.name, customers=Customer.id.count())
+    assert {r.name: r.customers for r in rows} == {None: 2, "Ana": 1}
     assert ids(db[Customer].sorted(key=Customer.referred_by.name)) == ["ana", "bob", "cid"]
 
 

@@ -11,7 +11,6 @@ from inlay.nodes import (
     CompareOp,
     Condition,
     Filter,
-    Group,
     In,
     Match,
     RefValue,
@@ -19,9 +18,7 @@ from inlay.nodes import (
     Value,
     aggregates,
     check_condition,
-    condition_fields,
     describe,
-    replaced,
     resolved,
     result_type,
     value_class,
@@ -267,46 +264,6 @@ def own_value(cls: type, value: object, *, aggregated: bool = False) -> Value:
         if field.owner is not cls:
             raise ValueError(f"{field.owner.__name__}.{field.name} is not a field of {cls.__name__}")
     return own
-
-
-def group_column(groups: Group, value: object) -> Value:
-    """`value` on the rows of `groups`: their value, or one of their keys written as when grouping, as `Order.customer`."""
-    relations, v = _parts(value)
-    own = replaced(RefValue(relations, v) if relations else v, _key_columns(groups))
-    _check_group_fields(groups, value_fields(own))
-    return own
-
-
-def group_condition(groups: Group, cond: Condition) -> Condition:
-    """`cond` on the rows of `groups`, testing their value, or their keys written as when grouping."""
-    on_rows = replaced(cond, _key_columns(groups))
-    _check_group_fields(groups, condition_fields(on_rows))
-    return on_rows
-
-
-def _key_columns(groups: Group) -> tuple[tuple[Value, Value], ...]:
-    return tuple(zip(groups.keys, groups.m.fields))
-
-
-def _check_group_fields(groups: Group, fields: Iterable[FieldMeta]) -> None:
-    for f in fields:
-        if f.owner is not groups.m.cls:
-            raise ValueError(
-                f"{describe(f)} is not a key of these groups; to keep only some records, filter them before aggregate_by"
-            )
-
-
-def record_values(values: tuple[object, ...]) -> tuple[tuple[FieldMeta, ...], tuple[Value, ...]] | None:
-    """The relations and values of `values` if they are values of one record, such as `(Ad.town, Ad.rooms)`.
-
-    None if they are plain values, such as `("Faro", 2)`.
-    """
-    if not any(isinstance(v, Expr) for v in values):
-        return None
-    parts = [_parts(v) for v in values]
-    if len({(relations, next(value_fields(v)).owner) for relations, v in parts}) > 1:
-        raise ValueError("only values of the same record can be combined")
-    return parts[0][0], tuple(v for _, v in parts)
 
 
 def _through(relations: tuple[FieldMeta, ...], cond: Condition) -> Condition:

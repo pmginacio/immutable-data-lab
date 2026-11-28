@@ -190,42 +190,6 @@ def test_sum_needs_numbers(db):
         db[Customer].sum(Customer.name)
 
 
-def test_aggregate_by(db):
-    orders = db[Order]
-    assert orders.aggregate_by(Order.customer, len) == {"ana": 2, "bob": 1, "cid": 1}
-    assert orders.aggregate_by(Order.customer, sum, Order.total) == {"ana": 200, "bob": 200, "cid": 120}
-    assert orders.aggregate_by(Order.customer, avg, Order.total) == {"ana": 100.0, "bob": 200.0, "cid": 120.0}
-    assert orders.aggregate_by((Order.customer, Order.total), len) == {
-        ("ana", 50): 1, ("ana", 150): 1, ("bob", 200): 1, ("cid", 120): 1
-    }
-
-
-def test_aggregate_by_works_on_views(db):
-    assert db[Order].filter(Order.total > 60).aggregate_by(Order.customer, len) == {"ana": 1, "bob": 1, "cid": 1}
-    assert db[Order].sorted(key=Order.total)[:2].aggregate_by(Order.customer, sum, Order.total) == {"ana": 50, "cid": 120}
-    assert db[Order].filter(Order.total > 999).aggregate_by(Order.customer, len) == {}
-
-
-def test_aggregate_by_computed_values_in_key_order(db):
-    by_rest = db[Order].filter(Order.total > 60).aggregate_by(200 - Order.total, sum, Order.total * 2)
-    assert list(by_rest.items()) == [(0, 400), (50, 300), (80, 240)]
-    assert db[Event].aggregate_by(to_month(Event.at), min, Event.at) == {
-        date(2026, 1, 1): datetime(2026, 1, 1, tzinfo=UTC),
-        date(2026, 3, 1): datetime(2026, 3, 1, tzinfo=UTC),
-    }
-
-
-@pytest.mark.parametrize("mistake, error", [
-    (lambda db: db[Order].aggregate_by(Order.customer, print), "expected len, sum, min, max or an Aggregate"),
-    (lambda db: db[Order].aggregate_by(Order.customer, len, Order.total), "len takes no value"),
-    (lambda db: db[Order].aggregate_by(Order.customer, sum), "sum needs a value"),
-    (lambda db: db[Customer].aggregate_by(Customer.city, avg, Customer.name), "avg cannot take Customer.name, a str"),
-])
-def test_aggregate_by_rejects_wrong_arguments(db, mistake, error):
-    with pytest.raises(TypeError, match=error):
-        mistake(db)
-
-
 def test_aggregates_compute_in_python_too():
     assert avg([1, 2]) == 1.5
 
@@ -247,15 +211,14 @@ def test_a_query_built_without_a_db_runs_on_the_db_it_is_bound_to(tmp_path):
     lambda: len(query(Order)),
     lambda: list(query(Order)),
     lambda: ORDERS[0] in query(Order),
-    lambda: dict(query(Order).aggregate_by(Order.customer, len)),
+    lambda: list(query(Order).group_by(key=Order.customer)),
 ])
 def test_a_query_without_a_db_cannot_run(read):
     with pytest.raises(TypeError, match="run it as db"):
         read()
 
 
-def test_a_group_built_without_a_db_runs_on_the_db_and_inside_its_queries(tmp_path):
-    biggest = query(Order).aggregate_by(Order.customer, max, Order.total)
+def test_a_group_built_without_a_db_runs_on_the_db(tmp_path):
+    biggest = query(Order).group_by(key=Order.customer, biggest=Order.total.max())
     with opened(inlay.open, [Customer, Order], tmp_path / "shop.db", [ANA, BOB, CID, *ORDERS]) as db:
-        assert dict(db[biggest]) == {"ana": 150, "bob": 200, "cid": 120}
-        assert ids(db[Order].filter(Order.total == biggest[Order.customer]).sorted(key=Order.id)) == ["o1", "o3", "o4"]
+        assert {r.customer: r.biggest for r in db[biggest]} == {"ana": 150, "bob": 200, "cid": 120}

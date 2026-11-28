@@ -14,9 +14,7 @@ from inlay.nodes import (
     CompareOp,
     Condition,
     Filter,
-    Group,
     GroupBy,
-    GroupValue,
     In,
     Match,
     Not,
@@ -255,8 +253,6 @@ def value_sql(value: object) -> tuple[str, list[object]]:
             raise TypeError(f"the history db does not support values read through a Ref yet: {describe(value)}")
         case Aggregated():
             raise TypeError("the history db does not support aggregates yet")
-        case GroupValue():
-            raise TypeError("the history db does not support values of groups yet")
         case _:
             return "?", [to_sql(value)]
 
@@ -332,7 +328,7 @@ def _select(query: Node, tx: int | None) -> _Select:
             return replace(_open(_select(source, tx)), slice=(start, stop))
         case Project():
             raise TypeError("the paused history experiments do not read projections")
-        case Group() | GroupBy():
+        case GroupBy():
             raise TypeError("the paused history experiments do not read groups as queries")
 
 

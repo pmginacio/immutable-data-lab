@@ -11,7 +11,7 @@ from typing import Any, Self, overload
 from inlay.conditions import Expr, own_value
 from inlay.db import AlreadyExists, BrokenRef, Missing, SchemaMismatch
 from inlay.entity import restored
-from inlay.functions import Aggregate, aggregate_of
+from inlay.functions import LEN, MAX, MIN, SUM, Aggregate
 from inlay.history.sql import (
     BEGIN,
     COMMIT,
@@ -90,7 +90,7 @@ class RecordView[T]:
             self._open_iterations.subtract(classes)
 
     def __len__(self) -> int:
-        return self._aggregate(aggregate_of(len))
+        return self._aggregate(LEN)
 
     def __contains__(self, record: object) -> bool:
         if type(record) is not self._meta.cls:
@@ -124,43 +124,21 @@ class RecordView[T]:
     @overload
     def sum(self, value: Expr[float]) -> float: ...
     def sum(self, value: Any) -> Any:
-        aggregate = aggregate_of(sum)
-        return self._aggregate(aggregate, self._aggregated(aggregate, value))
+        return self._aggregate(SUM, self._aggregated(SUM, value))
 
     @overload
     def min[V](self, value: Expr[V]) -> V | None: ...
     @overload
     def min[V, D](self, value: Expr[V], default: D) -> V | D: ...
     def min(self, value: Any, default: Any = None) -> Any:
-        return self._extreme(min, value, default)
+        return self._extreme(MIN, value, default)
 
     @overload
     def max[V](self, value: Expr[V]) -> V | None: ...
     @overload
     def max[V, D](self, value: Expr[V], default: D) -> V | D: ...
     def max(self, value: Any, default: Any = None) -> Any:
-        return self._extreme(max, value, default)
-
-    def aggregate_by[K, R](self, key: Expr[K] | Any, func: Callable[..., R], value: Any = None) -> dict[K, R]:
-        """`func` of `value` over the records with each value of `key`, in key order; keys with no records are left out.
-
-        `key` is a value or a tuple of values, as in `sorted`.
-        `func` is `len`, which takes no `value`, `sum`, `min`, `max`, or an `Aggregate` such as `avg`.
-        """
-        aggregate = aggregate_of(func)
-        if aggregate.arg is not None and value is None:
-            raise TypeError(f"{aggregate.name} needs a value")
-        many = isinstance(key, tuple)
-        keys = tuple(own_value(self._meta.cls, k) for k in (key if many else (key,)))
-        own = None if value is None else self._aggregated(aggregate, value)
-        sql, params = aggregate_sql(self._query, self._tx, aggregate, own, keys)
-        rows = self._conn.execute(sql, params).fetchall()
-        key_types = [result_type(k) for k in keys]
-        value_type = aggregate.result_type(None if own is None else result_type(own))
-        groups: dict[Any, Any] = {
-            tuple(map(from_sql, row[:-1], key_types)): from_sql(row[-1], value_type) for row in rows
-        }
-        return groups if many else {k: v for (k,), v in groups.items()}
+        return self._extreme(MAX, value, default)
 
     def _aggregated(self, aggregate: Aggregate[Any], value: object) -> Value:
         """`value` as a value of the records of this view that `aggregate` can take."""
@@ -171,8 +149,7 @@ class RecordView[T]:
             raise TypeError(f"{aggregate.name} cannot take {describe(own)}, a {t.__name__}")
         return own
 
-    def _extreme(self, func: Callable[..., Any], value: Any, default: object) -> Any:
-        aggregate = aggregate_of(func)
+    def _extreme(self, aggregate: Aggregate[Any], value: Any, default: object) -> Any:
         own = self._aggregated(aggregate, value)
         result = self._aggregate(aggregate, own)
         return default if result is None else from_sql(result, result_type(own))

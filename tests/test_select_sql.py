@@ -3,7 +3,7 @@ import sqlite3
 import pytest
 
 from inlay import Field, entity, key
-from inlay.functions import aggregate_of
+from inlay.functions import LEN, MAX, MIN, SUM
 from inlay.meta import meta
 from inlay.nodes import Filter, Slice, Sort, Table
 from inlay.sql import aggregate_sql, create_table_sql, insert_sql, select_sql
@@ -47,7 +47,7 @@ def ids(conn, query):
 
 
 def aggregate(conn, query, func, value=None):
-    sql, params = aggregate_sql(query, aggregate_of(func), value)
+    sql, params = aggregate_sql(query, func, value)
     return conn.execute(sql, params).fetchone()[0]
 
 
@@ -107,20 +107,20 @@ def test_sort_after_a_slice_reorders_the_slice(conn):
 
 def test_aggregates_cover_the_whole_query(conn):
     everything = CUSTOMERS
-    assert aggregate(conn, everything, len) == 5
-    assert aggregate(conn, everything, sum, AGE) == 170
-    assert aggregate(conn, everything, min, AGE) == 20
-    assert aggregate(conn, everything, max, NAME) == "Eva"
+    assert aggregate(conn, everything, LEN) == 5
+    assert aggregate(conn, everything, SUM, AGE) == 170
+    assert aggregate(conn, everything, MIN, AGE) == 20
+    assert aggregate(conn, everything, MAX, NAME) == "Eva"
 
 
 def test_aggregates_cover_only_the_slice(conn):
     first_two = Slice(by_name(), 0, 2)
-    assert aggregate(conn, first_two, len) == 2
-    assert aggregate(conn, first_two, sum, AGE) == 50
+    assert aggregate(conn, first_two, LEN) == 2
+    assert aggregate(conn, first_two, SUM, AGE) == 50
 
 
 def test_aggregates_of_nothing(conn):
     nothing = Filter(CUSTOMERS, Customer.city == "Nowhere")
-    assert aggregate(conn, nothing, len) == 0
-    assert aggregate(conn, nothing, sum, AGE) == 0
-    assert aggregate(conn, nothing, min, AGE) is None
+    assert aggregate(conn, nothing, LEN) == 0
+    assert aggregate(conn, nothing, SUM, AGE) == 0
+    assert aggregate(conn, nothing, MIN, AGE) is None

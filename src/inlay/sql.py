@@ -12,12 +12,8 @@ from inlay.nodes import (
     Compare,
     CompareOp,
     Condition,
-    GROUP_KEY,
-    GROUP_VALUE,
     Filter,
-    Group,
     GroupBy,
-    GroupValue,
     In,
     Match,
     Not,
@@ -250,13 +246,6 @@ def value_sql(value: object, rows: _Rows = _ONE_TABLE) -> tuple[str, list[object
             return value_sql(inner, _Rows(rows.joined[refs]))
         case RefValue(refs, inner):
             return _ref_value_sql(refs, inner, 0)
-        case GroupValue(groups, at):
-            grouped, grouped_params = select_sql(groups)
-            parts = [value_sql(v, rows) for v in at]
-            # The columns of `grouped` start with _inlay_, so the fields `at` names are read from the record at hand.
-            match = " AND ".join(f"{quote(GROUP_KEY.format(i))} IS {sql}" for i, (sql, _) in enumerate(parts))
-            sql = f"(SELECT {quote(GROUP_VALUE)} FROM ({grouped}) WHERE {match})"
-            return sql, grouped_params + [p for _, params in parts for p in params]
         case _:
             return "?", [to_sql(value)]
 
@@ -319,24 +308,13 @@ def select_sql(query: Node) -> tuple[str, list[object]]:
     return _render(select, [(f.name, f) for f in select.m.fields])
 
 
-def aggregate_sql(
-    query: Node, aggregate: Aggregate[Any], value: Value | None = None, keys: tuple[Value, ...] = ()
-) -> tuple[str, list[object]]:
-    """`aggregate` over the records `query` picks, of `value` if it takes one.
-
-    With `keys`, one row for each distinct key: the values of `keys`, then the aggregate.
-    """
+def aggregate_sql(query: Node, aggregate: Aggregate[Any], value: Value | None = None) -> tuple[str, list[object]]:
+    """`aggregate` over the records `query` picks, of `value` if it takes one: one row of one value."""
     inner, inner_params = select_sql(query)
-    rows = _Rows(ROOT, _joined_paths(_ref_paths([*keys, value])))
-    parts = [value_sql(k, rows) for k in keys]
+    rows = _Rows(ROOT, _joined_paths(_ref_paths([value])))
     value_part, value_params = ("", []) if value is None else value_sql(value, rows)
-    columns = [f"{sql} AS {quote(GROUP_KEY.format(i))}" for i, (sql, _) in enumerate(parts)]
-    columns.append(f"{aggregate.sql.format(value_part)} AS {quote(GROUP_VALUE)}")
-    sql = f"SELECT {', '.join(columns)} FROM ({inner}) AS {quote(ROOT)}{_joins_sql(rows)}"
-    if keys:
-        # Numbers stand for the columns of the result, so each key and its parameters appear only once.
-        sql += f" GROUP BY {', '.join(str(i) for i in range(1, len(keys) + 1))}"
-    return sql, [p for _, params in parts for p in params] + value_params + inner_params
+    sql = f"SELECT {aggregate.sql.format(value_part)} FROM ({inner}) AS {quote(ROOT)}{_joins_sql(rows)}"
+    return sql, value_params + inner_params
 
 
 def _group_by_sql(
@@ -389,10 +367,6 @@ def _select(query: Node) -> _Select:
             return _Select(projection.m, f"({sql})", tuple(params))
         case GroupBy(source, keys, values, m):
             sql, params = _group_by_sql(source, keys, values, m)
-            # In key order unless sorted otherwise, and by key after any other order.
-            return _Select(m, f"({sql})", tuple(params), order=tuple((f, False) for f in m.fields if f.is_key))
-        case Group(source, aggregate, value, keys, m):
-            sql, params = aggregate_sql(source, aggregate, value, keys)
             # In key order unless sorted otherwise, and by key after any other order.
             return _Select(m, f"({sql})", tuple(params), order=tuple((f, False) for f in m.fields if f.is_key))
 
@@ -452,8 +426,6 @@ def _ref_paths(nodes: Iterable[object]) -> Iterator[tuple[FieldMeta, ...]]:
                 yield from _ref_paths(args)
             case BinOp(_, left, right) | Compare(left, _, right):
                 yield from _ref_paths((left, right))
-            case GroupValue(at=at):
-                yield from _ref_paths(at)
             case Aggregated(_, inner, None, cond):
                 # In a group the aggregate reads the grouped records themselves.
                 yield from _ref_paths([inner] if cond is None else [inner, cond])

@@ -119,12 +119,12 @@ def test_none_sorts_first_and_last_in_reverse(db):
 def test_aggregates_skip_none_and_group_it_under_none(db):
     orders = db[Order]
     assert (len(orders), orders.sum(Order.discount), orders.min(Order.discount)) == (3, 5, 5)
-    assert orders.aggregate_by(Order.discount, len) == {None: 2, 5: 1}
+    assert {r.discount: r.orders for r in orders.group_by(key=Order.discount, orders=Order.id.count())} == {None: 2, 5: 1}
 
 
 def test_values_that_are_all_none_sum_to_0_and_have_no_min(db):
-    assert db[Order].aggregate_by(Order.customer, sum, Order.discount) == {None: 0, "ana": 5, "nowhere": 0}
-    assert db[Order].aggregate_by(Order.customer, max, Order.discount) == {None: None, "ana": 5, "nowhere": None}
+    rows = db[Order].group_by(key=Order.customer, total=Order.discount.sum(), most=Order.discount.max())
+    assert {r.customer: (r.total, r.most) for r in rows} == {None: (0, None), "ana": (5, 5), "nowhere": (0, None)}
     assert db[Order].filter(Order.customer == "nowhere").max(Order.discount) is None
 
 

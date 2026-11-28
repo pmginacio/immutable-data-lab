@@ -89,7 +89,6 @@ def test_a_snapshot_aggregates_and_slices_at_its_transaction(db):
     db.update(replace(O1, total=20), replace(ANA, name="Ana B"))
     then = db.as_of(2)[Order]
     assert (len(then), then.sum(Order.total)) == (2, 15)
-    assert then.aggregate_by(Order.customer, sum, Order.total) == {"ana": 15}
     # A filter after a slice runs on a SELECT of the slice, and its relation must still read the customer at 2.
     assert [o.id for o in then.sorted(key=Order.total)[:1].filter(Order.customer.name == "Ana")] == ["o2"]
 

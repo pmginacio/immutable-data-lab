@@ -97,3 +97,14 @@ def test_items_of_records_go_by_their_key(db):
 def test_a_group_that_makes_no_sense_is_refused_when_built(build, error, message):
     with pytest.raises(error, match=message):
         build()
+
+
+def test_a_group_covers_the_records_the_query_kept(db):
+    smallest_two = db[Order].sorted(key=Order.total)[:2].group_by(key=Order.customer, total=Order.total.sum())
+    assert {r.customer: r.total for r in smallest_two} == {"ana": 50, "bob": 30}
+    assert list(db[Order].filter(Order.total > 999).group_by(key=Order.customer)) == []
+
+
+def test_a_computed_key_orders_the_groups(db):
+    by_rest = db[Order].group_by(key=200 - Order.total, doubled=(Order.total * 2).sum())
+    assert [(r.total, r.doubled) for r in by_rest] == [(100, 200), (150, 100), (170, 60)]

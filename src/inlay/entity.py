@@ -11,7 +11,7 @@ from typing import Any, dataclass_transform, get_args, get_origin, overload
 from inlay.conditions import Expr, Field, own_value
 from inlay.meta import EntityMeta, FieldMeta, meta, table_name
 from inlay.functions import COUNT, SUM
-from inlay.nodes import Aggregated, BinOp, Call, GroupValue, Projection, RefValue, Value, result_type
+from inlay.nodes import Aggregated, BinOp, Call, Projection, RefValue, Value, result_type
 from inlay.types import sql_type, to_sql
 
 _KEY = "inlay_key"
@@ -196,8 +196,6 @@ def may_be_none(value: object) -> bool:
         case BinOp(op, left, right):
             # SQLite gives NULL for a division by zero.
             return op == "/" or may_be_none(left) or may_be_none(right)
-        case GroupValue():
-            return True  # a key with no records
         case Aggregated(aggregate):
             return aggregate not in (SUM, COUNT)  # which give 0 over no records
         case _:

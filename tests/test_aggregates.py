@@ -181,7 +181,7 @@ def test_an_aggregate_is_typed_as_it_can_be_none():
     [
         lambda: query(Customer).filter(Order.amount.sum(Order.customer) > 10),
         lambda: query(Customer).sorted(key=Order.amount.sum(Order.customer)),
-        lambda: query(Order).aggregate_by(Order.customer, sum, OrderLine.qty.sum(OrderLine.order)),
+        lambda: query(Order).group_by(key=Order.amount.sum(Order.customer)),
     ],
 )
 def test_an_aggregate_outside_a_projection_is_refused(build):

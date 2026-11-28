@@ -50,7 +50,7 @@ def test_a_member_is_stored_as_its_value_and_read_back_as_a_member(db, tmp_path)
 
 def test_conditions_and_groups_use_members(db):
     assert [h.id for h in db[Home].filter(Home.kind == Kind.HOUSE)] == ["h1"]
-    assert dict(db[Home].aggregate_by(Home.kind, len).items()) == {Kind.FLAT: 1, Kind.HOUSE: 1}
+    assert {r.kind: r.homes for r in db[Home].group_by(key=Home.kind, homes=Home.id.count())} == {Kind.FLAT: 1, Kind.HOUSE: 1}
 
 
 def test_a_hashed_key_is_the_same_as_for_the_plain_value():

@@ -31,17 +31,6 @@ class RefValue:
 
 
 @dataclass(frozen=True)
-class GroupValue:
-    """The value of the group of `groups` whose keys equal `at`, values of the record at hand; None if there is none.
-
-    `groups` is a `Group`, or a query of one that filters, sorts or slices the groups.
-    """
-
-    groups: Node
-    at: tuple[Value, ...]
-
-
-@dataclass(frozen=True)
 class Aggregated:
     """`aggregate` of `value` over the records that point at the record at hand through `ref`, those `filter` keeps.
 
@@ -55,7 +44,7 @@ class Aggregated:
     filter: Condition | None
 
 
-type Value = FieldMeta | Call | BinOp | RefValue | GroupValue | Aggregated
+type Value = FieldMeta | Call | BinOp | RefValue | Aggregated
 
 
 @dataclass(frozen=True)
@@ -103,20 +92,6 @@ class Project:
 
 
 @dataclass(frozen=True)
-class Group:
-    """`aggregate` of `value` over the records of `source` with each value of `keys`, one row for each.
-
-    `m` describes the rows, with a column for each key, then one for the value, so they can be filtered and sorted.
-    """
-
-    source: Node
-    aggregate: Aggregate[Any]
-    value: Value | None
-    keys: tuple[Value, ...]
-    m: EntityMeta
-
-
-@dataclass(frozen=True)
 class GroupBy:
     """The records of `source` grouped by `keys`, one row for each group with the keys and then `values`, each an
     aggregate over the group; with no keys, one row for them all. `m` describes the rows, whose class is made for it."""
@@ -127,33 +102,7 @@ class GroupBy:
     m: EntityMeta
 
 
-def group(source: Node, aggregate: Aggregate[Any], value: Value | None, keys: tuple[Value, ...]) -> Group:
-    # The rows of each group are of a class of their own, so only their columns can be used on them.
-    cls = type(f"groups of {record_meta(source).cls.__name__}", (), {})
-    columns = [FieldMeta(cls, GROUP_KEY.format(i), result_type(k), is_key=True) for i, k in enumerate(keys)]
-    value_type = aggregate.result_type(None if value is None else result_type(value))
-    columns.append(FieldMeta(cls, GROUP_VALUE, value_type, optional=True))
-    return Group(source, aggregate, value, keys, EntityMeta(cls, "", tuple(columns), ()))
-
-
-GROUP_KEY = "_inlay_key{}"
-GROUP_VALUE = "_inlay_value"
-
-
-def root_group(node: Node) -> Group:
-    """The `Group` under the filters, sorts and slices of `node`."""
-    while not isinstance(node, Group):
-        assert isinstance(node, Filter | Sort | Slice)
-        node = node.source
-    return node
-
-
-def group_value(node: Node) -> FieldMeta:
-    """The value column of the groups of `node`."""
-    return root_group(node).m.fields[-1]
-
-
-type Node = Table | Filter | Sort | Slice | Project | Group | GroupBy
+type Node = Table | Filter | Sort | Slice | Project | GroupBy
 
 
 class Condition:
@@ -243,7 +192,7 @@ def record_meta(query: Node) -> EntityMeta:
             return meta(cls)
         case Project(_, projection):
             return projection.m
-        case Group(m=m) | GroupBy(m=m):
+        case GroupBy(m=m):
             return m
         case Filter(source) | Sort(source) | Slice(source):
             return record_meta(source)
@@ -263,8 +212,6 @@ def classes_read(node: Node | Condition) -> set[type]:
             return classes_read(source).union(*map(_classes_reached, projection.values))
         case Slice(source):
             return classes_read(source)
-        case Group(source, _, value, keys):
-            return classes_read(source).union(*map(_classes_reached, (value, *keys)))
         case GroupBy(source, keys, values):
             return classes_read(source).union(*map(_classes_reached, (*keys, *values)))
         case Compare(left, _, right):
@@ -284,8 +231,6 @@ def _classes_reached(value: object) -> set[type]:
     match value:
         case RefValue(refs):
             return {r.target for r in refs if r.target is not None}
-        case GroupValue(groups, at):
-            return classes_read(groups).union(*map(_classes_reached, at))
         case Aggregated(_, inner, ref, cond):
             # The records aggregated are of the class that holds `ref`, which a projection has set.
             aggregated = set() if ref is None else {ref.owner}
@@ -313,8 +258,6 @@ def result_type(value: object) -> type:
             return float if op == "/" or float in types else int
         case RefValue(_, inner):
             return result_type(inner)
-        case GroupValue(groups):
-            return group_value(groups).py_type
         case Aggregated(aggregate, inner):
             return aggregate.result_type(result_type(inner))
         case _:
@@ -334,7 +277,7 @@ def describe(value: object) -> str:
             return f"{value.owner.__name__}.{value.name}"
         case RefValue(refs, FieldMeta() as field):
             return ".".join([describe(refs[0]), *(r.name for r in refs[1:]), field.name])
-        case Call() | BinOp() | RefValue() | GroupValue() | Aggregated():
+        case Call() | BinOp() | RefValue() | Aggregated():
             return "a computed value"
         case _:
             return repr(value)
@@ -413,33 +356,6 @@ def value_fields(value: object) -> Iterator[FieldMeta]:
         case BinOp(_, left, right):
             yield from value_fields(left)
             yield from value_fields(right)
-        case GroupValue(at=at):
-            for v in at:
-                yield from value_fields(v)
-
-
-def replaced(node: Any, swaps: tuple[tuple[Value, Value], ...]) -> Any:
-    """`node`, a condition or a value, with each value equal to the first of a pair in `swaps` changed to the second."""
-    for old, new in swaps:
-        if node == old:
-            return new
-    match node:
-        case Compare(left, op, right):
-            return Compare(replaced(left, swaps), op, replaced(right, swaps))
-        case Match(field, kind, text):
-            return Match(replaced(field, swaps), kind, text)
-        case In(field, values):
-            return In(replaced(field, swaps), values)
-        case And(items) | Or(items):
-            return type(node)(tuple(replaced(item, swaps) for item in items))
-        case Not(item):
-            return Not(replaced(item, swaps))
-        case Call(fn, args):
-            return Call(fn, tuple(replaced(v, swaps) for v in args))
-        case BinOp(op, left, right):
-            return BinOp(op, replaced(left, swaps), replaced(right, swaps))
-        case _:
-            return node
 
 
 def condition_fields(cond: Condition) -> Iterator[FieldMeta]:
