@@ -12,12 +12,12 @@ The other comments are the ones an app would have anyway.
 import tempfile
 from collections.abc import Mapping
 from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
 
 import inlay
-from inlay import AlreadyExists, Db, Field, Function, Query, Ref, coalesce, default, entity, key, projection, query, to_month
+from inlay import AlreadyExists, Db, Field, Function, Groups, Query, Ref, coalesce, default, entity, key, projection, query, to_month
 
 # ---------------------------------------------------------------------------
 # 1. The data
@@ -214,18 +214,18 @@ def find_customers(db: Db, text: str) -> Query[Customer]:
     return db[Customer].filter(Customer.name.contains(text)).sorted(key=Customer.name)
 
 
-def orders_per_month(db: Db) -> Mapping[date, int]:
-    # inlay: functions such as `to_month` work wherever a field does, and `len` counts.
-    # inlay: `~` negates a condition, and `&` and `|` combine them.
-    return db[Order].filter(~(Order.status == Status.CANCELLED)).aggregate_by(to_month(Order.placed), len)
+def orders_per_month(db: Db) -> Groups:
+    # inlay: `group_by` gives a row for each group, here with the month and how many orders it has, in key order.
+    # inlay: functions such as `to_month` work wherever a field does, and `~` negates a condition.
+    return db[Order].filter(~(Order.status == Status.CANCELLED)).group_by(key=to_month(Order.placed), orders=Order.id.count())
 
 
 # inlay: a function of your own is written twice, in Python for plain values and in SQL for the db.
 hour = Function("hour", (datetime,), int, lambda x: x.hour, "CAST(strftime('%H', {}) AS INTEGER)")
 
 
-def orders_per_hour(db: Db) -> Mapping[int, int]:
-    return db[Order].aggregate_by(hour(Order.placed), len)
+def orders_per_hour(db: Db) -> Groups:
+    return db[Order].group_by(key=hour(Order.placed), orders=Order.id.count())
 
 
 def revenue_from_referrals(db: Db, customer_id: str) -> int:
@@ -347,12 +347,12 @@ def main() -> None:
             print(f"Brought in by Ana's referrals: {money(revenue_from_referrals(db, ana.id))}")
 
             print("\nOrders per month")
-            for month, count in orders_per_month(db).items():
-                print(f"  {month:%b %Y}  {count}")
+            for row in orders_per_month(db):
+                print(f"  {row.placed:%b %Y}  {row.orders}")
 
             print("\nOrders per hour of the day")
-            for at, count in orders_per_hour(db).items():
-                print(f"  {at:02}:00  {count}")
+            for row in orders_per_hour(db):
+                print(f"  {row.placed:02}:00  {row.orders}")
 
             print("\nAna's latest orders")
             for order in latest_orders(db, ana.id, size=3):

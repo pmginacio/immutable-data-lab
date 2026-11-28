@@ -139,7 +139,7 @@ It filters, sorts, slices and loops.
 inlay offers those operations on a set of records, so its API can stay close to Python.
 Joins are done in Python over the records you load, as they would be for a list.
 That keeps the API small.
-Reports that add up many records use `aggregate_by`, which the db computes without loading them.
+Reports that add up many records use `group_by`, which the db computes without loading them.
 
 ## inlay
 
@@ -241,7 +241,7 @@ orders.sorted(key=coalesce(Order.customer.city, "unknown"))  # through an empty 
 Conditions follow Python, so `==` and `!=` treat `None` as a value, and a condition and its negation always split the records in two.
 `.one_of(...)` can include `None`.
 Sorting puts `None` first, and last in reverse.
-`sum`, `min`, `max` and `avg` skip `None`, and `aggregate_by` groups the records with `None` under the key `None`.
+`sum`, `min`, `max` and `avg` skip `None`, and `group_by` groups the records with `None` under the key `None`.
 The key cannot be optional, and other unions, such as `int | str`, are refused.
 An optional reference takes a default the same way, `customer: Ref[Customer, str | None] = default(None)`.
 
@@ -262,7 +262,7 @@ class Invoice:
     status: Field[Status]
 
 db[Invoice].filter(Invoice.status == Status.PAID)
-db[Invoice].aggregate_by(Invoice.status, len)  # {Status.OPEN: 3, Status.PAID: 12}
+db[Invoice].group_by(key=Invoice.status, invoices=Invoice.id.count())  # a row per status, as (OPEN, 3), (PAID, 12)
 ```
 
 A stored value that is no longer a member raises when it is read, rather than coming back as text.
@@ -297,47 +297,51 @@ Values can be computed, and the db does the work, so reports add up many records
 With a class `Invoice` that has a `datetime` field `at` and an `int` field `total`:
 
 ```python
-from inlay import avg, to_day, to_month
+from inlay import to_day, to_month
 
 invoices = db[Invoice]
 
-# Arithmetic and functions such as `to_month` work wherever a field does: in filters, sorts and aggregates.
+# Arithmetic and functions such as `to_month` work wherever a field does: in filters, sorts and groups.
 big = invoices.filter(Invoice.total * 0.9 > 100)
 by_month = invoices.sorted(key=(to_month(Invoice.at), Invoice.total))
 latest_month = invoices.max(to_month(Invoice.at))  # a date
 
-# One number per group, as a mapping in key order: {date(2026, 1, 1): 1520.0, date(2026, 2, 1): 1483.0, ...}
-revenue_in_euros = invoices.aggregate_by(to_month(Invoice.at), sum, Invoice.total / 100)
-invoices_per_day = invoices.aggregate_by(to_day(Invoice.at), len)
-# Keyed by the customer's key, for the orders of the example above.
-average_order = db[Order].aggregate_by(Order.customer, avg, Order.total)
-# A value of a referenced record works too, as a key, a value or in `sorted`.
-revenue_per_city = db[Order].aggregate_by(Order.customer.city, sum, Order.total)
+# A row per group, in key order: (date(2026, 1, 1), 1520.0), (date(2026, 2, 1), 1483.0), ...
+revenue_in_euros = invoices.group_by(key=to_month(Invoice.at), revenue=(Invoice.total / 100).sum())
+invoices_per_day = invoices.group_by(key=to_day(Invoice.at), invoices=Invoice.id.count())
+# Several values for each group, and a key that is a tuple of values, as in `sorted`.
+per_customer = db[Order].group_by(key=Order.customer, orders=Order.id.count(), average=Order.total.avg())
+# A value of a referenced record works too, as a key, in an aggregate or in `sorted`.
+revenue_per_city = db[Order].group_by(key=Order.customer.city, revenue=Order.total.sum())
 by_customer_name = db[Order].sorted(key=Order.customer.name)
 
 # The same functions work on plain values, so code that loops over records uses them too.
 to_month(datetime(2026, 3, 5, 23, 30))  # date(2026, 3, 1)
-avg([1, 2])                             # 1.5
 ```
 
-`aggregate_by` takes the built-ins `len`, `sum`, `min` and `max`, and inlay's `avg` for what Python lacks.
-With no values, in an empty query or a group whose values are all `None`, `sum` gives 0 and the others give `None`, or the `default` given to `min` and `max`.
-Groups with no records are left out, as in a `Counter`, and a key can be a tuple of values, as in `sorted`.
+`group_by` takes a `key`, a value or a tuple of values, and names each value, an aggregate of the group: `.sum()`, `.min()`, `.max()`, `.count()`, `.avg()`, or `.agg(aggregate)` for your own.
+`filter=` on an aggregate keeps only the records of the group it matches, as in `Order.total.sum(filter=Order.total > 100)`.
+With no key, it gives one row for all the records; with no values, the distinct keys.
+Over no records `count` and `sum` give 0 and the others `None`, and groups with no records are left out, as in a `Counter`.
+A key's column is named after the field it reads, as `customer` and `city` above.
 
-What `aggregate_by` gives is a query of groups: a mapping that runs again on every read, as a query does.
-`dict(totals.items())` keeps one reading, read in one query.
-Groups are filtered, sorted and sliced like records, by `value` and by their keys written as they were grouped by:
+What `group_by` gives is a query of rows, one for each group, and like any query it runs again on every read.
+Its columns are read by name, so groups are filtered, sorted and sliced like records:
 
 ```python
-totals = db[Order].aggregate_by(Order.customer, sum, Order.total)
-top_five = totals.sorted(key=totals.value, reverse=True)[:5]
-dict(top_five.items())                           # {"bob": 4200, "ana": 3100, ...}, biggest first
-totals.filter((totals.value > 1000) & (Order.customer != ana.id))
+totals = db[Order].group_by(key=Order.customer, total=Order.total.sum())
+top_five = totals.sorted(key=totals.total, reverse=True)[:5]
+dict(top_five.items())                           # {"bob": Row(...), "ana": Row(...), ...}, biggest first
+totals.filter((totals.total > 1000) & (totals.customer != ana.id))
+totals.get("ana")                                # the row of one key, a tuple for several
 ```
 
-A condition on a field that is not a key, such as `Order.total`, is refused: it belongs before `aggregate_by`, on the records.
+`items()` gives each row with its key, as it gives each record with its key, so `dict(q.items())` reads a query into a mapping.
+Type checkers see the columns read by name as `Expr[Any]`, since names given as keyword arguments cannot be typed; a projection's fields are typed.
+`len`, `sum`, `min` and `max` on a query still give one number at once: `db[Order].sum(Order.total)`.
 
-Looked up with a field instead of a key, it gives each record the value of its own group, for use in queries:
+`aggregate_by`, the older form, gives one value for each key as a mapping, `{"ana": 160, ...}`.
+It stays for one use until a replacement is designed: looked up with a field instead of a key, it gives each record the value of its own group, for use in queries:
 
 ```python
 biggest = db[Order].aggregate_by(Order.customer, max, Order.total)
@@ -360,7 +364,7 @@ Groups that are filtered or sliced leave out the keys they drop, so `top_five[Cu
 from inlay import query
 
 big_orders = query(Order).filter(Order.total > 100).sorted(key=Order.total)
-biggest = query(Order).aggregate_by(Order.customer, max, Order.total)
+biggest = query(Order).group_by(key=Order.customer, biggest=Order.total.max())
 
 for order in db[big_orders]: ...
 dict(db[biggest].items())
@@ -384,8 +388,8 @@ substr = Function("substr", (str, int, int), str, lambda s, start, n: s[start - 
 distinct_count = Aggregate("distinct_count", lambda values: len(set(values)), "COUNT(DISTINCT {})", arg=object, result=int)
 
 late = invoices.filter(hour(Invoice.at) >= 22)
-revenue_per_hour = invoices.aggregate_by(hour(Invoice.at), sum, Invoice.total)
-days_open_per_month = invoices.aggregate_by(to_month(Invoice.at), distinct_count, to_day(Invoice.at))
+revenue_per_hour = invoices.group_by(key=hour(Invoice.at), revenue=Invoice.total.sum())
+days_open_per_month = invoices.group_by(key=to_month(Invoice.at), days=to_day(Invoice.at).agg(distinct_count))
 hour(datetime(2026, 1, 1, 23))  # 23
 ```
 
@@ -411,7 +415,7 @@ class OrderRow:
 
 rows = db[Order].filter(Order.total > 100).project(OrderRow)
 rows.filter(OrderRow.city == "Lisbon").sorted(key=OrderRow.name)[:50]
-rows.aggregate_by(OrderRow.city, sum, OrderRow.with_tax)
+rows.group_by(key=OrderRow.city, with_tax=OrderRow.with_tax.sum())
 ```
 
 A projection has one root, `Order` here, and one row for each of its records, so it must take the root's key.
@@ -598,7 +602,7 @@ A pure function turns it into SQL, and every value goes in as a parameter:
 
 ```python
 Order.customer.city == "Lisbon"
-# "customer" IN (SELECT "id" FROM "customer" AS "_0" WHERE "city" IS ?)
+# "customer" IN (SELECT "0"."id" AS "id" FROM "customer" AS "0" WHERE "0"."city" IS ?)
 ```
 
 `==` becomes SQLite's `IS`, which treats NULL as a value and uses indexes as `=` does, and `~` counts an unknown result as false first, so conditions keep Python's two values.
@@ -610,10 +614,10 @@ A reference is compared by its key, `Order.customer.id == ana.id`, which reads t
 Python's `and`, `or`, `not` and `1 < x < 5` would silently drop part of a condition, so a condition refuses to be a boolean and names the right tool.
 
 **Queries are lazy and immutable.**
-`filter`, `sorted`, slicing, `project` and `aggregate_by` return a new query, and no SQL runs until it is read.
+`filter`, `sorted`, slicing, `project` and `group_by` return a new query, and no SQL runs until it is read.
 A query is a tree of plain data; the db it may hold is only where it runs, and `db[q]` gives it another.
 Every read runs the query again, so it sees current data, and `tuple(q)` gives a snapshot.
-`len`, `sum`, `min`, `max` and `aggregate_by` run inside the db and load no records.
+`len`, `sum`, `min`, `max` and `group_by` run inside the db and load no records.
 A slice is a query too, so `q[:10].filter(...)` filters those ten records.
 Changing a table while looping over it is refused, because SQLite does not say what such a loop returns.
 
