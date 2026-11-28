@@ -16,6 +16,7 @@ from inlay.nodes import (
     GROUP_VALUE,
     Filter,
     Group,
+    GroupBy,
     GroupValue,
     In,
     Match,
@@ -63,6 +64,7 @@ class _Rows:
 
     root: str | None = None
     joined: Mapping[tuple[FieldMeta, ...], str] = field(default_factory=dict)
+    grouped: bool = False  # the records are grouped, so an aggregate with no `Ref` aggregates each group
 
     def column(self, field: FieldMeta) -> str:
         return _column(field) if self.root is None else f"{quote(self.root)}.{_column(field)}"
@@ -233,6 +235,13 @@ def value_sql(value: object, rows: _Rows = _ONE_TABLE) -> tuple[str, list[object
                 # SQLite divides two integers without a remainder; Python's `/` does not.
                 left_sql = f"CAST({left_sql} AS REAL)"
             return f"({left_sql} {op} {right_sql})", left_params + right_params
+        case Aggregated(aggregate, inner, None, cond) if rows.grouped:
+            inner_sql, params = value_sql(inner, rows)
+            if cond is not None:
+                # An aggregate skips NULL, so a CASE with no ELSE leaves out the records `cond` does not keep.
+                cond_sql, cond_params = condition_sql(cond, rows)
+                inner_sql, params = f"CASE WHEN {cond_sql} THEN {inner_sql} END", cond_params + params
+            return aggregate.sql.format(inner_sql), params
         case Aggregated(aggregate, inner, ref, cond) if ref is not None and rows.root is not None:
             return _aggregated_sql(aggregate, inner, ref, cond, rows)
         case Aggregated():
@@ -330,6 +339,24 @@ def aggregate_sql(
     return sql, [p for _, params in parts for p in params] + value_params + inner_params
 
 
+def _group_by_sql(
+    source: Node,
+    keys: tuple[Value, ...],
+    values: tuple[Value, ...],
+    m: EntityMeta,
+) -> tuple[str, list[object]]:
+    """A row for each group of the records of `source` by `keys`: the keys, then each of `values`."""
+    inner, inner_params = select_sql(source)
+    rows = _Rows(ROOT, _joined_paths(_ref_paths([*keys, *values])), grouped=True)
+    parts = [value_sql(v, rows) for v in (*keys, *values)]
+    columns = ", ".join(f"{sql} AS {_column(f)}" for (sql, _), f in zip(parts, m.fields, strict=True))
+    sql = f"SELECT {columns} FROM ({inner}) AS {quote(ROOT)}{_joins_sql(rows)}"
+    if keys:
+        # Numbers stand for the columns of the result, so each key and its parameters appear only once.
+        sql += f" GROUP BY {', '.join(str(i) for i in range(1, len(keys) + 1))}"
+    return sql, [p for _, params in parts for p in params] + inner_params
+
+
 @dataclass(frozen=True)
 class _Select:
     """The parts of one SELECT, which takes its records from `source`: a table, or a query in parentheses."""
@@ -360,6 +387,10 @@ def _select(query: Node) -> _Select:
             columns = [(f.name, v) for f, v in zip(projection.m.fields, projection.values, strict=True)]
             sql, params = _render(_select(source), columns)
             return _Select(projection.m, f"({sql})", tuple(params))
+        case GroupBy(source, keys, values, m):
+            sql, params = _group_by_sql(source, keys, values, m)
+            # In key order unless sorted otherwise, and by key after any other order.
+            return _Select(m, f"({sql})", tuple(params), order=tuple((f, False) for f in m.fields if f.is_key))
         case Group(source, aggregate, value, keys, m):
             sql, params = aggregate_sql(source, aggregate, value, keys)
             # In key order unless sorted otherwise, and by key after any other order.
@@ -423,6 +454,9 @@ def _ref_paths(nodes: Iterable[object]) -> Iterator[tuple[FieldMeta, ...]]:
                 yield from _ref_paths((left, right))
             case GroupValue(at=at):
                 yield from _ref_paths(at)
+            case Aggregated(_, inner, None, cond):
+                # In a group the aggregate reads the grouped records themselves.
+                yield from _ref_paths([inner] if cond is None else [inner, cond])
             case And(items) | Or(items):
                 yield from _ref_paths(items)
             case Not(item):

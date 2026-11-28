@@ -15,6 +15,7 @@ from inlay.nodes import (
     Condition,
     Filter,
     Group,
+    GroupBy,
     GroupValue,
     In,
     Match,
@@ -331,7 +332,7 @@ def _select(query: Node, tx: int | None) -> _Select:
             return replace(_open(_select(source, tx)), slice=(start, stop))
         case Project():
             raise TypeError("the paused history experiments do not read projections")
-        case Group():
+        case Group() | GroupBy():
             raise TypeError("the paused history experiments do not read groups as queries")
 
 

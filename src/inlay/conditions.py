@@ -230,6 +230,25 @@ def _check_comparable(value: Value, plain: object) -> None:
     raise TypeError(f"{describe(value)} is a {t.__name__}, but it is compared with {plain!r}, a {type(plain).__name__}")
 
 
+def group_by_value(cls: type, value: object) -> Value:
+    """`value` as a value of `group_by` on records of `cls`: aggregates of them, which aggregate each group, and
+    arithmetic or functions on those."""
+    own = _own(value)
+    for field in value_fields(own):
+        raise TypeError(f"a value of group_by aggregates each group, as {cls.__name__}.id.count(); {describe(field)} is outside an aggregate")
+    found = list(aggregates(own))
+    if not found:
+        raise TypeError(f"a value of group_by aggregates each group, as {cls.__name__}.id.count(); got {describe(own)}")
+    for aggregated in found:
+        if aggregated.ref is not None:
+            raise TypeError(f"an aggregate in group_by aggregates each group, so it names no Ref; got {describe(aggregated.ref)}")
+        if any(aggregates(aggregated.value)):
+            raise TypeError("an aggregate in group_by cannot hold another aggregate")
+        if (of := value_class(aggregated.value)) is not cls:
+            raise ValueError(f"group_by of {cls.__name__} cannot aggregate {of.__name__ if of else describe(aggregated.value)}")
+    return own
+
+
 def _own(value: object) -> Value:
     """`value` read on the record its first `Ref` starts from."""
     relations, v = _parts(value)

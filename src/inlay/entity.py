@@ -176,26 +176,26 @@ def _projected(owner: type, root: EntityMeta, name: str, hint: Any, values: dict
         raise TypeError(f"{owner.__name__}.{name} is not a field of {root.cls.__name__}, so it needs a value")
     declared = _declared(owner, name, hint)
     py_type, optional = _without_none(declared)
-    if (py_type, optional) != (result_type(value), _may_be_none(value)):
-        expected = result_type(value).__name__ + (" | None" if _may_be_none(value) else "")
+    if (py_type, optional) != (result_type(value), may_be_none(value)):
+        expected = result_type(value).__name__ + (" | None" if may_be_none(value) else "")
         shown = declared.__name__ if isinstance(declared, type) else repr(declared)
         raise TypeError(f"{owner.__name__}.{name} is declared Field[{shown}], but its value is a {expected}")
     return FieldMeta(owner, name, py_type, value == root.key, None, optional), value
 
 
-def _may_be_none(value: object) -> bool:
+def may_be_none(value: object) -> bool:
     """Whether `value` can be None on a record: an optional field, or a value read through an optional `Ref`."""
     match value:
         case FieldMeta():
             return value.optional
         case RefValue(refs, inner):
-            return any(r.optional for r in refs) or _may_be_none(inner)
+            return any(r.optional for r in refs) or may_be_none(inner)
         case Call(fn, args):
-            may = [v is None or _may_be_none(v) for v in args]
+            may = [v is None or may_be_none(v) for v in args]
             return all(may) if fn.takes_none() else any(may)
         case BinOp(op, left, right):
             # SQLite gives NULL for a division by zero.
-            return op == "/" or _may_be_none(left) or _may_be_none(right)
+            return op == "/" or may_be_none(left) or may_be_none(right)
         case GroupValue():
             return True  # a key with no records
         case Aggregated(aggregate):

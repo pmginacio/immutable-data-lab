@@ -3,23 +3,27 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, ItemsView, Iterable, Iterator, Mapping, Sequence, ValuesView
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, make_dataclass, replace
 from types import TracebackType
 from typing import Any, Self, cast, overload
 
-from inlay.conditions import Expr, group_column, group_condition, own_value, record_values
-from inlay.entity import projection_of, restored
+from inlay.conditions import Expr, group_by_value, group_column, group_condition, own_value, record_values
+from inlay.entity import may_be_none, projection_of, restored
 from inlay.functions import Aggregate, aggregate_of
 from inlay.meta import EntityMeta, FieldMeta, meta, reachable, table_name
 from inlay.meta import metas as entity_metas
 from inlay.nodes import (
     as_condition,
+    BinOp,
+    Call,
     Compare,
     Condition,
     Filter,
+    GroupBy,
     GroupValue,
     Project,
     Node,
+    RefValue,
     Slice,
     Sort,
     Table,
@@ -142,6 +146,32 @@ class Query[T]:
     def get(self, key: str) -> T | None:
         return next(iter(self.filter(Compare(self._meta.key, "==", key))), None)
 
+    def items(self) -> Iterator[tuple[Any, T]]:
+        """Each record with its key, so `dict(q.items())` maps keys to records."""
+        return ((self._key_of(record), record) for record in self)
+
+    def _key_of(self, record: Any) -> Any:
+        return getattr(record, self._meta.key.name)
+
+    def group_by(self, key: Any = None, **values: Any) -> "Groups":
+        """These records grouped by `key`, a value or a tuple of values, as `sorted` takes them: a query of rows,
+        one for each group, with the keys and then `values`, each an aggregate over the group, as
+        `group_by(key=Order.customer, total=Order.total.sum())`. With no `key`, one row for all the records.
+
+        A key's column is named after its field, as `customer` for `Order.customer.id`; its rows are in key order.
+        """
+        cls = self._meta.cls
+        keys = () if key is None else tuple(key) if isinstance(key, tuple) else (key,)
+        own_keys = tuple(own_value(cls, k) for k in keys)
+        own_values = tuple(group_by_value(cls, v) for v in values.values())
+        names = [_key_name(k) for k in own_keys] + list(values)
+        if clashes := sorted({n for n in names if names.count(n) > 1}):
+            raise TypeError(f"group_by gives two columns named {', '.join(clashes)}")
+        columns = [(n, v, i < len(keys)) for i, (n, v) in enumerate(zip(names, (*own_keys, *own_values)))]
+        row = make_dataclass(f"{cls.__name__}Group", [n for n, _, _ in columns], frozen=True)
+        fields = tuple(FieldMeta(row, n, result_type(v), is_key, None, may_be_none(v)) for n, v, is_key in columns)
+        return Groups(GroupBy(self._node, own_keys, own_values, EntityMeta(row, "", fields, ())), self._db)
+
     def project[P](self, cls: type[P]) -> "Query[P]":
         """These records in the shape of the projection `cls`, whose fields filters and sorting use after it."""
         projection = projection_of(cls)
@@ -232,6 +262,55 @@ class Query[T]:
     def _aggregate(self, aggregate: Aggregate[Any], value: Value | None = None) -> Any:
         sql, params = aggregate_sql(self._node, aggregate, value)
         return _bound(self._db)._conn.execute(sql, params).fetchone()[0]
+
+
+@dataclass(frozen=True, eq=False)
+class Groups(Query[Any]):
+    """What `group_by` gives: a query of rows, one for each group, with its keys and then its values.
+
+    Its columns are read by name for filters and sort keys, as `stats.filter(stats.total > 100)`.
+    `get` takes the keys, a tuple when there are several, and `items` gives each row with them.
+    """
+
+    def __getattr__(self, name: str) -> Expr[Any]:
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return Expr((), self._meta.field(name))
+
+    def __getitem__(self, s: slice) -> "Groups":
+        return Groups(super().__getitem__(s)._node, self._db)
+
+    def filter(self, cond: Condition) -> "Groups":
+        return Groups(super().filter(cond)._node, self._db)
+
+    def sorted(self, *, key: Any, reverse: bool = False) -> "Groups":
+        return Groups(super().sorted(key=key, reverse=reverse)._node, self._db)
+
+    def get(self, key: Any) -> Any:
+        columns = self._key_columns()
+        keys = (key,) if len(columns) == 1 else key
+        if not isinstance(keys, tuple) or len(keys) != len(columns):
+            raise TypeError(f"these groups have {len(columns)} keys, got {key!r}")
+        return next(iter(self.filter(all_of(*(Compare(c, "==", k) for c, k in zip(columns, keys))))), None)
+
+    def _key_of(self, record: Any) -> Any:
+        keys = tuple(getattr(record, c.name) for c in self._key_columns())
+        return keys[0] if len(keys) == 1 else keys
+
+    def _key_columns(self) -> list[FieldMeta]:
+        return [f for f in self._meta.fields if f.is_key]
+
+
+def _key_name(value: object) -> str:
+    """The name of a key's column: that of the field it reads, the last one along a path."""
+    match value:
+        case FieldMeta():
+            return value.name
+        case RefValue(_, inner) | Call(_, (inner, *_)) | BinOp(_, inner, _) if not isinstance(inner, (int, float, str)):
+            return _key_name(inner)
+        case BinOp(_, _, right):
+            return _key_name(right)
+    raise TypeError(f"group_by cannot name a key that reads no field: {describe(value)}")
 
 
 def query[T](cls: type[T]) -> Query[T]:
@@ -390,7 +469,7 @@ class Db:
                 return RecordSet(Table(x), self)
             case Query():
                 self._require_tables(*classes_read(x._node))
-                return Query(x._node, self)
+                return (Groups if isinstance(x, Groups) else Query)(x._node, self)
             case Grouped():
                 self._require_tables(*classes_read(x._node))
                 return replace(x, _db=self)

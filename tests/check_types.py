@@ -26,6 +26,7 @@ from inlay import (
     to_month,
 )
 from inlay.conditions import Expr
+from inlay.db import Groups
 from inlay.nodes import And, Condition, Not, Or
 
 
@@ -66,6 +67,10 @@ assert_type(coalesce(None, 3), int | None)
 assert_type(Order.total.sum(), Expr[int])
 assert_type(Order.total.max(), Expr[int | None])
 assert_type(Order.id.count(Order.customer), Expr[int])
+groups = query(Order).group_by(key=Order.customer, total=Order.total.sum())
+assert_type(groups, Groups)
+assert_type(groups.total, Expr[Any])
+assert_type(groups.filter(groups.total > 100), Groups)
 
 
 def _tables(db: Db) -> None:

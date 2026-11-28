@@ -116,6 +116,17 @@ class Group:
     m: EntityMeta
 
 
+@dataclass(frozen=True)
+class GroupBy:
+    """The records of `source` grouped by `keys`, one row for each group with the keys and then `values`, each an
+    aggregate over the group; with no keys, one row for them all. `m` describes the rows, whose class is made for it."""
+
+    source: Node
+    keys: tuple[Value, ...]
+    values: tuple[Value, ...]
+    m: EntityMeta
+
+
 def group(source: Node, aggregate: Aggregate[Any], value: Value | None, keys: tuple[Value, ...]) -> Group:
     # The rows of each group are of a class of their own, so only their columns can be used on them.
     cls = type(f"groups of {record_meta(source).cls.__name__}", (), {})
@@ -142,7 +153,7 @@ def group_value(node: Node) -> FieldMeta:
     return root_group(node).m.fields[-1]
 
 
-type Node = Table | Filter | Sort | Slice | Project | Group
+type Node = Table | Filter | Sort | Slice | Project | Group | GroupBy
 
 
 class Condition:
@@ -232,7 +243,7 @@ def record_meta(query: Node) -> EntityMeta:
             return meta(cls)
         case Project(_, projection):
             return projection.m
-        case Group(m=m):
+        case Group(m=m) | GroupBy(m=m):
             return m
         case Filter(source) | Sort(source) | Slice(source):
             return record_meta(source)
@@ -254,6 +265,8 @@ def classes_read(node: Node | Condition) -> set[type]:
             return classes_read(source)
         case Group(source, _, value, keys):
             return classes_read(source).union(*map(_classes_reached, (value, *keys)))
+        case GroupBy(source, keys, values):
+            return classes_read(source).union(*map(_classes_reached, (*keys, *values)))
         case Compare(left, _, right):
             return {f.owner for f in condition_fields(node)} | _classes_reached(left) | _classes_reached(right)
         case In(field, Filter() as records):
