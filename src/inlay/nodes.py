@@ -381,6 +381,8 @@ def resolved(value: object, cls: type) -> Any:
                 )
             if ref is None:
                 refs = [f for f in meta(of).fields if f.target is cls]
+                if of is cls and not refs:
+                    raise TypeError(f"a projection of {cls.__name__} cannot aggregate {cls.__name__} records, which no Ref ties to each one")
                 if of is cls or len(refs) != 1:
                     why = (f"{cls.__name__} refers to itself" if of is cls
                            else f"{of.__name__} has {len(refs)} Refs to {cls.__name__}")

@@ -159,6 +159,11 @@ def test_an_aggregate_of_an_aggregate_needs_the_inner_ref_named():
         OrderLine.qty.sum().sum()
 
 
+def test_a_projection_cannot_aggregate_its_own_class_with_no_ref_to_itself():
+    with pytest.raises(TypeError, match="a projection of Order cannot aggregate Order records"):
+        projection(Order)(type("Wrong", (), {"__annotations__": {"id": Field[str], "x": Field[int | None]}, "x": Order.amount.max()}))
+
+
 def test_two_refs_to_the_projected_class_are_refused_unnamed():
     with pytest.raises(TypeError, match="since Order has 2 Refs to Address"):
         projection(Address)(type("Wrong", (), {"__annotations__": {"id": Field[str], "x": Field[int]}, "x": Order.id.count()}))
